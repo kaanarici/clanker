@@ -545,7 +545,8 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
                 }
                 // An empty result after words already came through keeps the words.
                 let heard = accumulatedTextByItem.removeValue(forKey: itemID) ?? ""
-                let transcript = transcript.allSatisfy(\.isWhitespace) ? heard : transcript
+                let recovered = transcript.allSatisfy(\.isWhitespace) && !heard.isEmpty
+                let transcript = recovered ? heard : transcript
                 if let idx = turns.firstIndex(where: { $0.itemID == itemID }) {
                     turns.remove(at: idx)
                 } else if let idx = turns.firstIndex(where: { $0.window != nil && $0.itemID == nil }) {
@@ -566,7 +567,8 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
                     words: alignedWords,
                     isFinal: true,
                     speechOnsetNS: window.onsetNS,
-                    completedNS: max(window.onsetNS, window.endNS)
+                    completedNS: max(window.onsetNS, window.endNS),
+                    recoveredPartial: recovered
                 )
                 return (u, onFinal)
             }

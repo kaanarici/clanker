@@ -127,6 +127,34 @@ final class HeardInOrderTests: XCTestCase {
         }
     }
 
+    func testLateTranscriptionCannotOverrideMoreRecentSpeech() async throws {
+        let ear = GPTLiveTranscribeClient(allowNetworkTransmission: true, runtimeAPIKey: "sk-test", transport: MockLiveWebSocketTransport())
+        let c = LiveCompanionController(deltaIntervalMS: 0, transcriber: ear)
+        defer { c.stopSession() }
+        try await ear.start()
+        for id in 1...3 {
+            await ear.appendAudioChunk(piece(id), speechOnset: true)
+            await ear.commitTurn(endedAtMonotonicNS: UInt64(id) * 20_000_000 + 10)
+            ear.handleServerEventJSON(#"{"type":"input_audio_buffer.committed","item_id":"\#(id)"}"#)
+        }
+        func finish(_ id: Int, _ words: String) {
+            ear.handleServerEventJSON(#"{"type":"conversation.item.input_audio_transcription.completed","item_id":"\#(id)","transcript":"\#(words)"}"#)
+        }
+        finish(2, "Sort the list")
+        let begun = await waitUntil { c.taskText == "Sort the list" }
+        XCTAssertTrue(begun)
+        ear.handleServerEventJSON(#"{"type":"conversation.item.input_audio_transcription.delta","item_id":"1","delta":"stop"}"#)
+        await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+        XCTAssertFalse(c.isHeldForSpeech)
+        finish(1, "Stop")
+        await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+        XCTAssertTrue(c.isSessionRunning)
+        finish(3, "Stop")
+        let stopped = await waitUntil { !c.isSessionRunning }
+        XCTAssertTrue(stopped)
+        await ear.stop()
+    }
+
     /// Words that already came through are never lost to an empty or failed ending.
     func testAnEmptyOrFailedEndingKeepsTheWordsThatCameThrough() {
         let client = GPTLiveTranscribeClient(transport: MockLiveWebSocketTransport())

@@ -117,6 +117,16 @@ final class WakeWordGateTests: XCTestCase {
 }
 
 final class WakeWordMatcherTests: XCTestCase {
+    func testTalkingAboutAComputerDoesNotConsumeTheNextWake() {
+        var m = WakeWordMatcher()
+        let now = Date()
+        for mention in ["My computer", "Is the computer on?", "Use this computer to open Notes"] {
+            XCTAssertNil(m.consider(mention, at: now))
+        }
+        XCTAssertEqual(m.consider("Okay, hey computer, open Notes", at: now), "computer")
+        XCTAssertEqual(WakeWordMatcher(phrases: ["hey computer"]).match("hey computer"), "hey computer")
+    }
+
     func testMatcherWholeWordsPhrasesParseAndCooldown() {
         var m = WakeWordMatcher()
         for yes in ["computer", "Hey, computer!", "COMPUTER.", "computer, open Safari"] { XCTAssertEqual(m.match(yes), "computer", yes) }

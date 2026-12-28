@@ -501,6 +501,7 @@ extension LiveCompanionController {
         transcriber.setHandlers(
             onDelta: { partial in
                 deliver { this in
+                    guard this.acceptsSpeech(partial) else { return }
                     this.audioPipeline.meter.transcriptLooksUnfinished = SpeechEndpointer.looksUnfinished(partial.text)
                     this.showSpoken(partial.text)
                     this.noticeSpokenWords(partial.text)

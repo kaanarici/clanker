@@ -166,6 +166,21 @@ final class LiveSteeringTests: XCTestCase {
         XCTAssertTrue(c.fixtureDriver.executedToolCallIDs.isEmpty)
     }
 
+    func testPoliteStopWhilePausedCancelsTheParkedAction() async throws {
+        let (c, voice, _, model) = try await working()
+        defer { c.stopSession() }
+        voice.finish("Wait.")
+        let paused = await waitUntil { c.isHeldForSpeech }
+        XCTAssertTrue(paused)
+        model.playReply("r1", [click])
+        let waiting = await parked(c)
+        XCTAssertTrue(waiting)
+        voice.finish("Okay, Clanker, please stop now.")
+        let stopped = await waitUntil(1) { !c.isSessionRunning }
+        XCTAssertTrue(stopped)
+        XCTAssertTrue(c.fixtureDriver.executedToolCallIDs.isEmpty)
+    }
+
     func testCuesReadTheWayPeopleTalk() {
         for s in ["no", "No, the other one", "actually make it blue", "um no not that", "open the red one instead", "wait, not Safari",
                   "scratch that", "I meant Tuesday", "Oh sorry, never mind", "don’t send it", "stop, go back",

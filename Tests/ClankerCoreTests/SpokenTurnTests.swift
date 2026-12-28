@@ -25,6 +25,39 @@ final class SpokenTurnTests: XCTestCase {
 
     // MARK: Spoken Review Answers
 
+    func testFailedOrEmptyRecognitionCannotAuthorizeAPartialYes() async throws {
+        let ear = GPTLiveTranscribeClient(transport: MockLiveWebSocketTransport())
+        for ending in [#""type":"conversation.item.input_audio_transcription.failed""#,
+                       #""type":"conversation.item.input_audio_transcription.completed","transcript":"""#] {
+            try await asking { c in
+                ear.handleServerEventJSON(#"{"type":"conversation.item.input_audio_transcription.delta","item_id":"a","delta":"yes"}"#)
+                let recovered = try XCTUnwrap(ear.handleServerEventJSON(#"{"item_id":"a",\#(ending)}"#))
+                XCTAssertEqual(recovered.text, "yes")
+                c.handleFinalTranscript(recovered)
+                XCTAssertEqual(c.overlayEngine.confirmState(id: "close")?.outcome, .waiting)
+                say("Cancel", to: c)
+                XCTAssertEqual(c.overlayEngine.confirmState(id: "close")?.outcome, .cancelled)
+            }
+        }
+    }
+
+    func testRecoveredPartialCanStopButCannotStartWork() throws {
+        let ear = GPTLiveTranscribeClient(transport: MockLiveWebSocketTransport())
+        let c = LiveCompanionController(deltaIntervalMS: 0)
+        defer { c.stopSession() }
+        func fail(_ text: String) throws {
+            ear.handleServerEventJSON(#"{"type":"conversation.item.input_audio_transcription.delta","item_id":"b","delta":"\#(text)"}"#)
+            let partial = try XCTUnwrap(ear.handleServerEventJSON(#"{"type":"conversation.item.input_audio_transcription.failed","item_id":"b"}"#))
+            c.handleFinalTranscript(partial)
+        }
+        try fail("Open the calendar")
+        XCTAssertFalse(c.isSessionRunning)
+        XCTAssertNil(c.lastVoiceSubmit)
+        c.isSessionRunning = true
+        try fail("Stop")
+        XCTAssertTrue(c.stoppedByUser)
+    }
+
     func testEverydayWordsAnswerTheCard() async throws {
         for (words, outcome) in [("Oh yeah, I approve it.", ConfirmPromptState.Outcome.approved), ("Yeah, yeah, go ahead.", .approved),
                                  ("Yes please, do it", .approved), ("Okay, sounds good", .approved), ("No problem, go ahead", .approved),

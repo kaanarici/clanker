@@ -159,6 +159,11 @@ public final class LiveCompanionController: ObservableObject {
     var outages = 0
     /// Speech that began before this was taken back, by Esc or by muting in the middle of it.
     var speechWithdrawnNS: UInt64 = 0
+    // Recognition can finish out of order. Only actual words supersede older speech.
+    var lastSpokenOnsetNS: UInt64 = 0
+    func acceptsSpeech(_ utterance: TranscriptUtterance) -> Bool {
+        utterance.speechOnsetNS >= max(speechWithdrawnNS, lastSpokenOnsetNS)
+    }
     /// Bumped whenever voice listening is cancelled or speech is withdrawn so queued speech-end callbacks cannot fire late.
     var voiceGeneration: UInt64 = 0
     /// A finished sentence whose words haven't come back yet.

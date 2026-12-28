@@ -80,11 +80,23 @@ extension LiveCompanionController {
         let trimmed = utterance.text.trimmingCharacters(in: .whitespacesAndNewlines)
         // Counts only: the log never holds what was said.
         Self.log("voice: final \(trimmed.split(whereSeparator: \.isWhitespace).count) words")
+        guard acceptsSpeech(utterance) else { return }
         gotAnswer()
         wordsComing = false
-        guard utterance.speechOnsetNS >= speechWithdrawnNS else {
-            liveTranscript = ""
+        // A preview may be only the first half of "yes, but wait". It can stop work,
+        // never authorize it, launch a new task, or release a held request.
+        if utterance.recoveredPartial {
             cancelPreload()
+            if stopCurrentTaskIfRequested(trimmed) { return }
+            forgetHeldSpeech()
+            wordsForCard = nil
+            cardReading = nil
+            if activeConfirm != nil || pendingReview != nil {
+                if SpokenAnswer.read(trimmed, card: "") == .no { _ = answerCard(with: utterance) }
+            } else if issue == nil {
+                showBriefly(LiveIssue(kind: .notHeard, title: "Didn’t catch that", dismissible: true), seconds: 2.5)
+            }
+            liveTranscript = ""
             return
         }
         guard !trimmed.isEmpty else {
@@ -99,6 +111,7 @@ extension LiveCompanionController {
             }
             return
         }
+        lastSpokenOnsetNS = utterance.speechOnsetNS
         if issue?.kind == .notHeard { clearBriefIssue() }
         continuationFlushTask = nil
         if timeline.speechEndNS != nil, timeline.finalTranscriptNS == nil { timeline.finalTranscriptNS = LiveClock.monotonicNanoseconds() }
@@ -137,13 +150,10 @@ extension LiveCompanionController {
         Task { await adapter.warmUp() }
     }
 
-    private static let stops: Set<String> = ["stop", "please stop", "stop please", "stop now", "stop drawing",
-                                             "please stop drawing", "stop drawing please", "stop drawing now", "cancel drawing"]
-
     /// Match only a complete command. Mixed requests still need the model to interpret the rest.
     private func stopCurrentTaskIfRequested(_ raw: String) -> Bool {
         guard pendingVoiceContinuation != nil || isSessionRunning || penIsBusy || !drawQueue.isEmpty,
-              Self.stops.contains(raw.lowercased().split { !$0.isLetter }.joined(separator: " "))
+              SpokenCue.isStop(raw)
                 || pendingVoiceContinuation != nil && raw.trimmingCharacters(in: .punctuationCharacters).lowercased() == "cancel" else { return false }
         // Use the same local interruption barrier as Escape without stopping the mic.
         pauseForPhysicalTakeover(reason: .escapeKey)

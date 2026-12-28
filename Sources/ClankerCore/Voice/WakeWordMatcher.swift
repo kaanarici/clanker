@@ -3,7 +3,8 @@ import Foundation
 /// Whole-word match of any wake phrase in a transcript, with a cooldown so repeated partial results
 /// for one utterance fire once.
 public struct WakeWordMatcher: Sendable {
-    public static let defaultPhrases = ["computer"]
+    private static let defaultWord = "computer"
+    public static let defaultPhrases = [defaultWord]
 
     public private(set) var phrases: [String]
     public var cooldown: TimeInterval
@@ -42,7 +43,11 @@ public struct WakeWordMatcher: Sendable {
     public func match(_ transcript: String) -> String? {
         let words = Self.tokens(transcript)
         for phrase in tokenized where phrase.count <= words.count {
-            for i in 0...(words.count - phrase.count) where Array(words[i..<i + phrase.count]) == phrase {
+            // The default is also a common noun. Accept a direct address, not a passing mention.
+            if phrase == [Self.defaultWord] {
+                let address = words.drop(while: { ["hey", "hi", "ok", "okay", "um", "uh"].contains($0) })
+                if address.starts(with: phrase) { return phrase[0] }
+            } else if words.contains(phrase) {
                 return phrase.joined(separator: " ")
             }
         }

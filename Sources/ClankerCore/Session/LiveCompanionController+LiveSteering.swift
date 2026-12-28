@@ -33,6 +33,13 @@ public enum SpokenCue: Equatable, Sendable {
             .filter { !$0.isEmpty }
     }
 
+    static func isStop(_ words: String) -> Bool {
+        switch clauses(words).joined(separator: " ") {
+        case "stop", "stop please", "stop now", "stop drawing", "stop drawing please", "stop drawing now", "cancel drawing": true
+        default: false
+        }
+    }
+
     public static func read(_ words: String) -> SpokenCue {
         let clauses = clauses(words)
         guard !clauses.isEmpty else { return .none }
