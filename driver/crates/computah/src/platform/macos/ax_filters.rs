@@ -18,12 +18,12 @@ use super::cf_helpers::{
 };
 use super::ffi::{
     AXUIElementCopyAttributeValue, AXUIElementCopyAttributeValues, AXUIElementCopyElementAtPosition,
-    AXUIElementCopyMultipleAttributeValues, AXUIElementCreateApplication, AXUIElementGetPid, AXUIElementGetTypeID,
-    AXUIElementIsAttributeSettable, AXUIElementPerformAction, AXUIElementRef, AXUIElementSetAttributeValue,
-    AXUIElementSetMessagingTimeout, CFArrayGetCount, CFArrayGetTypeID, CFArrayGetValueAtIndex, CFEqual, CFGetTypeID,
-    CFHash, CFTypeRef, CfRef, K_AX_ERROR_ACTION_UNSUPPORTED, K_AX_ERROR_ATTRIBUTE_UNSUPPORTED,
-    K_AX_ERROR_CANNOT_COMPLETE, K_AX_ERROR_FAILURE, K_AX_ERROR_NO_VALUE, K_AX_ERROR_NOT_IMPLEMENTED,
-    K_AX_ERROR_SUCCESS, kCFBooleanTrue,
+    AXUIElementCopyMultipleAttributeValues, AXUIElementCreateApplication, AXUIElementGetAttributeValueCount,
+    AXUIElementGetPid, AXUIElementGetTypeID, AXUIElementIsAttributeSettable, AXUIElementPerformAction, AXUIElementRef,
+    AXUIElementSetAttributeValue, AXUIElementSetMessagingTimeout, CFArrayGetCount, CFArrayGetTypeID,
+    CFArrayGetValueAtIndex, CFEqual, CFGetTypeID, CFHash, CFTypeRef, CfRef, K_AX_ERROR_ACTION_UNSUPPORTED,
+    K_AX_ERROR_ATTRIBUTE_UNSUPPORTED, K_AX_ERROR_CANNOT_COMPLETE, K_AX_ERROR_FAILURE, K_AX_ERROR_ILLEGAL_ARGUMENT,
+    K_AX_ERROR_NO_VALUE, K_AX_ERROR_NOT_IMPLEMENTED, K_AX_ERROR_SUCCESS, kCFBooleanTrue,
 };
 
 const PARENT_TIMEOUT_SECS: f32 = 0.1;
@@ -413,6 +413,14 @@ pub(super) fn copy_ax_element_array_paged_checked(
             Ok(CfRef::from_owned(out).map(|arr| cf_array_to_ax_elements(arr.as_ptr())).unwrap_or_default())
         }
         K_AX_ERROR_NO_VALUE | K_AX_ERROR_ATTRIBUTE_UNSUPPORTED => Ok(Vec::new()),
+        // AppKit can reject index zero on an empty array. Only a successful count
+        // of zero distinguishes that case from a failed policy lookup.
+        K_AX_ERROR_ILLEGAL_ARGUMENT if limit > 0 => {
+            let mut count = -1;
+            // SAFETY: Same live element and attribute as above, with writable count storage.
+            let status = unsafe { AXUIElementGetAttributeValueCount(el, cf_attr.as_ptr(), &mut count) };
+            if status == K_AX_ERROR_SUCCESS && count == 0 { Ok(Vec::new()) } else { Err(rc) }
+        }
         err => Err(err),
     }
 }
