@@ -315,7 +315,11 @@ impl ComputerEngine {
                 self.inner.check_expired_foreground_now();
                 return Err(DriverError::refused(RefusalCode::ForegroundBusy, "reservation expired during engage"));
             }
-            self.inner.arm_watchdog(id.clone(), lock.expires_at);
+            if let Err(error) = self.inner.arm_watchdog(id.clone(), lock.expires_at) {
+                drop(guard);
+                self.inner.expire_foreground(id, "watchdog_unavailable");
+                return Err(DriverError::new(format!("cannot start foreground watchdog: {error}")));
+            }
         }
         let activated = target_pid.ok_or("the leased app disappeared").and_then(|pid| {
             self.inner.driver.activate_foreground_app(&lock.foreground_id, pid, target_window_id)?;

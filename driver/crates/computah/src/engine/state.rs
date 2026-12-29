@@ -68,14 +68,14 @@ impl EngineInner {
 
     /// Arm the watchdog for `foreground_id` to fire at its absolute reservation `expires_at`.
     /// Callers hold the lease lock with `foreground_id` live, so any other watchdog is stale.
-    pub(super) fn arm_watchdog(self: &Arc<Self>, foreground_id: String, expires_at: Instant) {
+    pub(super) fn arm_watchdog(self: &Arc<Self>, foreground_id: String, expires_at: Instant) -> std::io::Result<()> {
         self.cancel_watchdog(None);
         let cancel: WatchdogCancel = Arc::new((Mutex::new(false), Condvar::new()));
         if let Ok(mut guard) = self.fg_watchdog.lock() {
             *guard = Some((foreground_id.clone(), Arc::clone(&cancel)));
         }
         let weak = Arc::downgrade(self);
-        drop(thread::Builder::new().name("computah-fg-watchdog".to_string()).spawn(move || {
+        thread::Builder::new().name("computah-fg-watchdog".to_string()).spawn(move || {
             let (lock, cvar) = &*cancel;
             let mut deadline = expires_at;
             loop {
@@ -94,7 +94,8 @@ impl EngineInner {
                 };
                 deadline = next;
             }
-        }));
+        })?;
+        Ok(())
     }
 
     pub(super) fn finish_foreground(&self, fg: ForegroundLock, reason: String) {

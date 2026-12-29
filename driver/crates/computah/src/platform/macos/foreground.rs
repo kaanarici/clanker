@@ -101,7 +101,23 @@ fn active_hid_delivery() -> &'static Mutex<Option<ActiveHidDelivery>> {
 }
 
 fn dec_in_flight(counter: &AtomicI64) {
-    let _ = counter.fetch_update(Ordering::AcqRel, Ordering::Acquire, |v| (v > 0).then_some(v - 1)).ok();
+    let mut count = counter.load(Ordering::Acquire);
+    while count > 0 {
+        match counter.compare_exchange_weak(count, count - 1, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => break,
+            Err(current) => count = current,
+        }
+    }
+}
+
+fn next_generation(counter: &AtomicU16) -> u16 {
+    // Zero belongs to events outside a reservation. Skip it even when the counter wraps.
+    loop {
+        let tag = counter.fetch_add(1, Ordering::AcqRel);
+        if tag != 0 {
+            return tag;
+        }
+    }
 }
 
 /// Another program's event tap can hold our input this long between two events, or swallow one for good.
@@ -433,9 +449,7 @@ impl ForegroundGuard {
         let fences: Arc<Mutex<EscapeFences>> = Arc::default();
         let last_non_self_hid_ms = Arc::new(AtomicU64::new(0));
         let in_flight = Arc::new(AtomicI64::new(0));
-        let generation = HID_GENERATION
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |g| Some(if g == u16::MAX { 1 } else { g + 1 }))
-            .unwrap_or(1);
+        let generation = next_generation(&HID_GENERATION);
         let event_tag = computah_hid_event_tag(generation);
         let (sender, ready) = mpsc::channel();
         let signal = move |result| drop(sender.send(result));
@@ -839,8 +853,12 @@ mod tests {
         dec_in_flight(&counter);
         assert_eq!(counter.load(Ordering::Acquire), 0);
 
-        let tag1 = computah_hid_event_tag(1);
-        let tag2 = computah_hid_event_tag(2);
+        let generation = std::sync::atomic::AtomicU16::new(u16::MAX);
+        assert_eq!(super::next_generation(&generation), u16::MAX);
+        let tag1 = computah_hid_event_tag(super::next_generation(&generation));
+        let tag2 = computah_hid_event_tag(super::next_generation(&generation));
+        assert_eq!(tag1, computah_hid_event_tag(1));
+        assert_eq!(tag2, computah_hid_event_tag(2));
         assert_ne!(tag1, tag2);
         assert!(is_computah_hid_event_tag(tag1));
         assert!(is_computah_hid_event_tag(tag2));
