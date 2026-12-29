@@ -29,8 +29,8 @@ use super::cf_helpers::{
 };
 use super::fence::check_fence;
 use super::ffi::{
-    AXUIElementCopyAttributeValue, AXUIElementGetTypeID, AXUIElementRef, CFArrayGetTypeID, CFGetTypeID, CFTypeRef,
-    CfRef, K_AX_ERROR_ATTRIBUTE_UNSUPPORTED, K_AX_ERROR_CANNOT_COMPLETE, K_AX_ERROR_FAILURE,
+    AXUIElementCopyAttributeValue, AXUIElementGetTypeID, AXUIElementRef, CFArrayGetCount, CFArrayGetTypeID,
+    CFGetTypeID, CFTypeRef, CfRef, K_AX_ERROR_ATTRIBUTE_UNSUPPORTED, K_AX_ERROR_CANNOT_COMPLETE, K_AX_ERROR_FAILURE,
     K_AX_ERROR_INVALID_UI_ELEMENT, K_AX_ERROR_NO_VALUE, K_AX_ERROR_NOT_IMPLEMENTED, K_AX_ERROR_SUCCESS,
     kCFBooleanFalse,
 };
@@ -1225,6 +1225,36 @@ fn fail_closed_menu(what: &str, rc: i32) -> String {
     format!("{what} failed (AXError {rc}); refusing background command shortcut fail-closed")
 }
 
+/// Some menus reject paged AXChildren reads. Retry just that menu with a direct
+/// attribute read, validating the entire array before continuing the policy walk.
+fn menu_children(el: AXUIElementRef, depth: usize, limit: usize, deadline: Instant) -> Result<Vec<CfRef>, String> {
+    match copy_ax_element_array_paged_checked(el, "AXChildren", limit + 1) {
+        Ok(children) => return Ok(children),
+        Err(K_AX_ERROR_FAILURE) => {}
+        Err(rc) => return Err(fail_closed_menu("menu children query", rc)),
+    }
+    let context = format!("menu children at depth {depth} after a failed page");
+    let array = copy_strict(el, "AXChildren", deadline)
+        .map_err(|rc| fail_closed_menu(&context, rc))?
+        .ok_or_else(|| format!("{context}: missing array"))?;
+    // SAFETY: The owned result stays live, and the count is read only for a CFArray.
+    let count = unsafe {
+        if CFGetTypeID(array.as_ptr()) != CFArrayGetTypeID() {
+            return Err(format!("{context}: unexpected type"));
+        }
+        CFArrayGetCount(array.as_ptr())
+    };
+    let count = usize::try_from(count).map_err(|_| format!("{context}: invalid count"))?;
+    if count > limit {
+        return Err(format!("{context}: exceeds child budget"));
+    }
+    let children = cf_array_to_ax_elements(array.as_ptr());
+    if children.len() != count || Instant::now() >= deadline {
+        return Err(format!("{context}: incomplete or late"));
+    }
+    Ok(children)
+}
+
 /// Walk `pid`'s native `AXMenuBar` in menu-bar DFS order (App -> File -> Edit -> View -> ...,
 /// skipping the Apple menu and unreadable top-level entries) to locate the first enabled
 /// `AXMenuItem` bound to `normalized` (e.g. `cmd+s`, `cmd+z`). DFS avoids triggering lazy
@@ -1337,8 +1367,7 @@ fn find_background_menu_shortcut_inner(
             );
         }
         let max_children = if depth == 1 { 4 } else { 64 };
-        let children = copy_ax_element_array_paged_checked(el.as_ptr(), "AXChildren", max_children + 1)
-            .map_err(|rc| fail_closed_menu("menu children query", rc))?;
+        let children = menu_children(el.as_ptr(), depth, max_children, deadline)?;
         if children.len() > max_children {
             return Err("menu exceeded child budget; refusing background command shortcut fail-closed".into());
         }
