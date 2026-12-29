@@ -21,6 +21,8 @@ struct ResilienceDesktop {
     var holdNextAction = false
     var delayed = [JSON]()
 
+    init(names: [String]) { self.names = names }
+
     private func rect(_ x: Int, _ y: Int, _ w: Int, _ h: Int) -> [String: Int] {
         ["x": x, "y": y, "width": w, "height": h]
     }
