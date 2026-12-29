@@ -978,15 +978,20 @@ pub(super) fn post_key_chord(
             ),
         );
     }
-    let (_scope, _) = match acquire_keyboard_target(pid, window_id, win_bounds, mode, make_key, None, "key chords") {
-        Ok(t) => t,
-        Err(eff) => return eff,
-    };
-    if mode == DeliveryMode::Background
-        && should_try_background_menu_shortcut(normalized, flags)
-        && let Some(effect) = try_dispatch_background_menu_shortcut(pid, normalized, mode)
-    {
-        return effect;
+    let (_scope, focused) =
+        match acquire_keyboard_target(pid, window_id, win_bounds, mode, make_key, None, "key chords") {
+            Ok(t) => t,
+            Err(eff) => return eff,
+        };
+    if mode == DeliveryMode::Background && should_try_background_menu_shortcut(normalized, flags) {
+        if let Some(field) = focused.as_ref()
+            && let Some(effect) = move_field_caret(pid, window_id, field, normalized)
+        {
+            return effect;
+        }
+        if let Some(effect) = try_dispatch_background_menu_shortcut(pid, normalized, mode, focused.as_ref()) {
+            return effect;
+        }
     }
     if let Err(eff) = post_key_pair(pid, window_id, mode, keycode, flags, unicode_slice) {
         return eff;
@@ -999,6 +1004,54 @@ pub(super) fn post_key_chord(
         thread::sleep(Duration::from_millis(15));
     }
     ActionEffect::unverifiable(format!("key chord \"{normalized}\" delivered"))
+}
+
+/// In a focused text field, moving to a document boundary is a selection change.
+/// Set the caret directly without invoking a menu or sending keys. Horizontal
+/// movement only has this meaning in a single-line field.
+fn move_field_caret(pid: u32, window: u64, field: &VerifiedFocus, chord: &str) -> Option<ActionEffect> {
+    use super::ax_filters::{copy_ax_element, set_ax_attr};
+    use super::cf_helpers::{ax_create_range, ax_value_range, cf_number_i64};
+    use super::ffi::CFRange;
+
+    let single = field.role == "AXTextField";
+    if !single && field.role != "AXTextArea" {
+        return None;
+    }
+    let el = field.element.as_ptr();
+    let end = match chord {
+        "cmd+up" => false,
+        "cmd+down" => true,
+        "cmd+left" | "cmd+right" if single => chord == "cmd+right",
+        _ => return None,
+    };
+    const RANGE: &str = "AXSelectedTextRange";
+    if !is_attr_settable(el, RANGE) {
+        return None;
+    }
+    let location = if end {
+        let count = copy_ax_element(el, "AXNumberOfCharacters")?;
+        isize::try_from(cf_number_i64(count.as_ptr()).filter(|n| *n >= 0)?).ok()?
+    } else {
+        0
+    };
+    let caret = ax_create_range(CFRange { location, length: 0 })?;
+    if let Err(effect) = recheck_keyboard_recipient(pid, window, true, Some(&field.element))
+        .and_then(|_| check_secure_event_input())
+        .and_then(|()| check_fence())
+    {
+        return Some(effect);
+    }
+    let rc = set_ax_attr(el, RANGE, caret.as_ptr());
+    if action_definitely_unrun(rc) {
+        return None;
+    }
+    let observed = copy_ax_element(el, RANGE).and_then(|r| ax_value_range(r.as_ptr()));
+    if observed.is_some_and(|r| r.location == location && r.length == 0) {
+        Some(ActionEffect::unverifiable("caret at field boundary"))
+    } else {
+        Some(ActionEffect::suspected_noop(format!("could not verify caret movement (AXError {rc})")))
+    }
 }
 
 /// Live `AXHidden` (Cmd+H): AppKit drops posted key events for a hidden app.
@@ -1015,11 +1068,22 @@ fn should_try_background_menu_shortcut(normalized: &str, flags: u64) -> bool {
     (flags & K_CG_EVENT_FLAG_MASK_COMMAND) != 0 && !matches!(normalized, "cmd+a" | "cmd+c" | "cmd+v" | "cmd+x")
 }
 
-fn try_dispatch_background_menu_shortcut(pid: u32, normalized: &str, mode: DeliveryMode) -> Option<ActionEffect> {
+fn try_dispatch_background_menu_shortcut(
+    pid: u32,
+    normalized: &str,
+    mode: DeliveryMode,
+    focus: Option<&VerifiedFocus>,
+) -> Option<ActionEffect> {
     let (item, title) = match find_background_menu_shortcut_item(pid, normalized, mode) {
         MenuShortcutLookup::Found { element, title } => (element, title),
         MenuShortcutLookup::Blocked(reason) => {
-            return Some(ActionEffect::refused(RefusalCode::BlockedKeyChord, reason));
+            let target = match focus.map(|f| f.role.as_str()) {
+                Some("AXTextField" | "AXTextArea") => "text field",
+                Some("AXWebArea") => "web area",
+                Some(_) => "other element",
+                None => "window",
+            };
+            return Some(ActionEffect::refused(RefusalCode::BlockedKeyChord, format!("{reason} (focus: {target})")));
         }
         MenuShortcutLookup::None => return None,
     };
