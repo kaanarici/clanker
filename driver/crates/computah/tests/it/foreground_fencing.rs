@@ -129,22 +129,25 @@ fn watchdog_fires_at_the_reservation_expiry_not_a_full_duration_after_engage() -
     let d = HarnessDriver::new();
     d.enter_delay_ms.store(100, Ordering::SeqCst);
     let e = ComputerEngine::new(Arc::clone(&d) as Arc<dyn SurfaceDriver>);
-    let events = Events::of(&e);
+    let (send, ended) = std::sync::mpsc::channel();
+    e.set_event_sink(move |event| {
+        if let AsyncEvent::ForegroundEnded { foreground_id, reason, .. } = event {
+            drop(send.send((std::time::Instant::now(), foreground_id, reason)));
+        }
+    });
     let (lease, _, _, _) = start_and_observe(&e)?;
-    // Reserved for 220 ms; the native lock takes 100 ms of that to engage.
+    // Timestamp the release in the event sink. A polling thread can sleep through the event.
     let started = std::time::Instant::now();
     let res = e.foreground(&fg(&lease, Some(220))).map_err(|err| err.message)?;
-    // Wait up to 290 ms after acquisition: well past the 220 ms expiry, strictly before 100 + 220 = 320 ms.
+    let engage = started.elapsed();
     let deadline = started + Duration::from_millis(290);
-    let mut fired = false;
-    while std::time::Instant::now() < deadline {
-        if ended(&events.take(), &res.foreground_id, "foreground_timeout") {
-            fired = true;
-            break;
-        }
-        thread::sleep(Duration::from_millis(5));
-    }
-    assert!(fired, "watchdog did not fire before engage + duration");
+    let (at, id, reason) = ended
+        .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+        .map_err(|err| format!("missing expiry after {:?}, engage {engage:?}: {err}", started.elapsed()))?;
+    assert_eq!(id, res.foreground_id);
+    assert_eq!(reason, "foreground_timeout");
+    assert!(at >= started + Duration::from_millis(220), "watchdog fired before expiry");
+    assert!(at < deadline, "expired after {:?}, engage {engage:?}", at.duration_since(started));
     assert!(started.elapsed() < Duration::from_millis(315));
     assert_eq!(e.leases().1, None);
     assert_eq!(d.foreground_exits.load(Ordering::SeqCst), 1);
