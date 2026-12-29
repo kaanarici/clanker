@@ -1,7 +1,8 @@
 //! Shared `EngineInner` state, foreground watchdog lifecycle, and Escape abort handler.
 
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::Instant;
 
@@ -10,9 +11,8 @@ use crate::lease::{ForegroundLock, LeaseManager};
 use crate::protocol::AsyncEvent;
 
 pub(super) type EventSink = Box<dyn Fn(AsyncEvent) + Send + Sync>;
-pub(super) type WatchdogCancel = Arc<(Mutex<bool>, Condvar)>;
 /// The armed watchdog and the `foreground_id` it guards.
-pub(super) type Watchdog = (String, WatchdogCancel);
+pub(super) type Watchdog = (String, Sender<()>);
 
 pub(super) struct EngineInner {
     pub(super) driver: Arc<dyn SurfaceDriver>,
@@ -54,15 +54,10 @@ impl EngineInner {
     /// Cancel the watchdog guarding `foreground_id` (any watchdog when `None`); a release for an
     /// older reservation never cancels a newer reservation's watchdog.
     pub(super) fn cancel_watchdog(&self, foreground_id: Option<&str>) {
-        let taken = self.fg_watchdog.lock().ok().and_then(|mut guard| {
-            let matches = guard.as_ref().is_some_and(|(id, _)| foreground_id.is_none_or(|want| want == id));
-            if matches { guard.take() } else { None }
-        });
-        if let Some((_, cancel)) = taken {
-            if let Ok(mut done) = cancel.0.lock() {
-                *done = true;
-            }
-            cancel.1.notify_all();
+        let mut guard = self.fg_watchdog.lock().unwrap_or_else(|err| err.into_inner());
+        if guard.as_ref().is_some_and(|(id, _)| foreground_id.is_none_or(|want| want == id)) {
+            // Dropping the sole sender wakes the waiter even if it hasn't started waiting yet.
+            *guard = None;
         }
     }
 
@@ -70,24 +65,14 @@ impl EngineInner {
     /// Callers hold the lease lock with `foreground_id` live, so any other watchdog is stale.
     pub(super) fn arm_watchdog(self: &Arc<Self>, foreground_id: String, expires_at: Instant) -> std::io::Result<()> {
         self.cancel_watchdog(None);
-        let cancel: WatchdogCancel = Arc::new((Mutex::new(false), Condvar::new()));
-        if let Ok(mut guard) = self.fg_watchdog.lock() {
-            *guard = Some((foreground_id.clone(), Arc::clone(&cancel)));
-        }
+        let (cancel, waiter) = mpsc::channel();
         let weak = Arc::downgrade(self);
+        let id = foreground_id.clone();
         thread::Builder::new().name("computah-fg-watchdog".to_string()).spawn(move || {
-            let (lock, cvar) = &*cancel;
             let mut deadline = expires_at;
-            loop {
-                let Ok(guard) = lock.lock() else { return };
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                let Ok((done, _)) = cvar.wait_timeout_while(guard, remaining, |cancelled| !*cancelled) else {
-                    return;
-                };
-                if *done {
-                    return;
-                }
-                drop(done);
+            while waiter.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                == Err(RecvTimeoutError::Timeout)
+            {
                 let Some(engine) = weak.upgrade() else { return };
                 let Some(next) = engine.next_deadline(Some(&foreground_id)) else {
                     return;
@@ -95,6 +80,7 @@ impl EngineInner {
                 deadline = next;
             }
         })?;
+        *self.fg_watchdog.lock().unwrap_or_else(|err| err.into_inner()) = Some((id, cancel));
         Ok(())
     }
 
