@@ -143,6 +143,14 @@ final class PillWindowTests: XCTestCase {
         ComposerPanelController.rehearsal?.pointer = CGPoint(x: frame.midX, y: frame.maxY - 41)
         run { composer.flight.hovering }
         XCTAssertTrue(composer.flight.hovering)
+        // Hold a mid-flight frame under the pointer long enough for the real hover timer to run.
+        // The accelerated round trip below can finish between ticks.
+        composer.flight.progress = 0.5
+        run { !composer.flight.hovering }
+        XCTAssertFalse(composer.flight.hovering)
+        composer.flight.progress = 1
+        run { composer.flight.hovering }
+        XCTAssertTrue(composer.flight.hovering)
         // The tile is clicked, so the pointer is right where the orb lands.
         ComposerPanelController.rehearsal?.pointer = CGPoint(x: tile.midX, y: tile.midY)
         run { !composer.flight.hovering }

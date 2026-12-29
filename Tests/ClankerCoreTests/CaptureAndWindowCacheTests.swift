@@ -437,6 +437,13 @@ final class CaptureAndWindowCacheTests: XCTestCase {
     func testAStuckCaptureIsLeftBehindAtItsDeadline() async throws {
         let late = expectation(description: "the late answer is handed over, to be put away")
         let pending = TestBox<CheckedContinuation<Int, Never>?>(nil)
+        // If the timeout itself breaks, fail and free the parked capture instead of hanging the suite.
+        let rescue = Task {
+            try await Task.sleep(for: .seconds(2))
+            XCTFail("The capture deadline never returned")
+            pending.mutate { let c = $0; $0 = nil; return c }?.resume(returning: 7)
+        }
+        defer { rescue.cancel() }
         let started = Date()
         do {
             _ = try await ScreenCapturePipeline.withCaptureTimeout(seconds: 0.05, label: "stuck", late: { (n: Int) in
