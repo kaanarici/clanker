@@ -415,7 +415,7 @@ pub(super) fn copy_ax_element_array_paged_checked(
         K_AX_ERROR_NO_VALUE | K_AX_ERROR_ATTRIBUTE_UNSUPPORTED => Ok(Vec::new()),
         // AppKit can reject index zero on an empty array. Only a successful count
         // of zero distinguishes that case from a failed policy lookup.
-        K_AX_ERROR_ILLEGAL_ARGUMENT if limit > 0 => {
+        K_AX_ERROR_ILLEGAL_ARGUMENT | K_AX_ERROR_FAILURE if limit > 0 => {
             let mut count = -1;
             // SAFETY: Same live element and attribute as above, with writable count storage.
             let status = unsafe { AXUIElementGetAttributeValueCount(el, cf_attr.as_ptr(), &mut count) };
