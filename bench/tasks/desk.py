@@ -44,7 +44,9 @@ class Ask:
         ledger = logs / "budget.json"
         before = json.loads(ledger.read_text())["spent_usd"] if ledger.exists() else 0
         if not 0 <= before < cap: sys.exit(f"Stopped before {name}: shared task budget exhausted.")
-        cmd = [ROOT / ".build/release/clanker-probe", "--preset", "terra", "--live", "--transcriber", "gptLiveTranscribe",
+        speed = os.environ.get("CLANKER_TASK_SPEED", "fast")
+        if speed not in ("default", "fast"): sys.exit("Choose default or fast for CLANKER_TASK_SPEED.")
+        cmd = [ROOT / ".build/release/clanker-probe", "--preset", "terra", "--speed", speed, "--live", "--transcriber", "gptLiveTranscribe",
                "--budget-file", ledger, "--cap", cap, "--max-steps", "60", "--minutes", minutes, "--log-file", self.log,
                "--only-apps", APPS, *(["--approve"] if approve else []), *(["--speak"] if speak else []), "--probe-window", "frontmost", words]
         run = subprocess.Popen([str(c) for c in cmd], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, env=env)
