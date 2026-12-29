@@ -249,6 +249,10 @@ final class HostileInputTests: XCTestCase {
     // MARK: The driver and other apps
 
     func testNoDriverReplyEndsTheApp() {
+        // A malformed payload can also reach the writer without going through the wire decoder.
+        XCTAssertNil(SafeJSON.data(["value": -Double.infinity]))
+        XCTAssertNil(SafeJSON.data("not a result object"))
+        XCTAssertNotNil(SafeJSON.data(["value": 1]))
         for line in [#"{"type":"result","request_id":"a","ok":true,"result":5}"#, #"{"type":"result","request_id":"a","ok":true,"result":"x"}"#, #"{"type":"result","request_id":"a","ok":true,"result":{"a":-1e999}}"#,
                      #"{"type":"result","request_id":"a","ok":false,"error":5}"#, #"{"type":"result","request_id":"a","ok":false,"error":{"code":-1e999}}"#, "[]", "5", "", "{", "\u{0}"] {
             _ = try? ComputahNDJSONWire.decodeServerMessage(lineData: Data(line.utf8))
