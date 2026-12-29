@@ -56,6 +56,7 @@ jobs:
       - run: scripts/bundle.sh
       - run: minimums/allow_on_ci.sh
       - run: minimums/launch.py build/Clanker.app 1 && minimums/minimums.py judge launch
+      - run: minimums/page.py build/Clanker.app && minimums/minimums.py judge page
       - run: sleep 5; cp ~/Library/Logs/DiagnosticReports/*lanker* .build/check/ || true
         if: failure()
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5

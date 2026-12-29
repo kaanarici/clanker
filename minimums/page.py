@@ -77,14 +77,17 @@ try:
             driver.go(mode)
             x, y = page(f"start('{field}', {json.dumps(before)})")
             clicked = driver.act(action="click", target={"kind": "point", "x": x, "y": y}); time.sleep(.12)
-            if chord: driver.act(action="press_key", chord="cmd+right" if (field, chord) == ("line", "cmd+down") else chord); time.sleep(.08)
+            moved = None
+            if chord:
+                moved = driver.act(action="press_key", chord="cmd+right" if (field, chord) == ("line", "cmd+down") else chord)
+                time.sleep(.08)
             typed = driver.act(action="type_text", text=text)
             for _ in range(15):   # a slow page takes in long text for a while
                 time.sleep(.2); heard, shown = map(clean, page(f"look('{field}')"))
                 if heard == want: break
             ok = record("page hears", heard == want == shown); right += ok
             print("ok  " if ok else "LOST", mode, what, field, "" if ok else f"page heard {heard[:60]!r}, shows {shown[:60]!r}", flush=True)
-            if not ok: shot(f"page {mode} {what} {field}"); print("the driver said:", json.dumps([clicked, typed])[:1500], flush=True)
+            if not ok: shot(f"page {mode} {what} {field}"); print("the driver said:", json.dumps([clicked, moved, typed])[:2400], flush=True)
 finally:
     for proc in (driver.p, chrome):
         proc.terminate()
